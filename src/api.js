@@ -1,28 +1,8 @@
 // ===== API layer: the ONLY file that talks to the backend =====
-// Agreed JSON shapes (change them here if the backend team uses other names):
-//   POST /api/instructor/login          body {instructorId, name}
-//        -> {instructorId, instructorName, departmentName, branchName}
-//   GET  /api/instructor/{id}/courses   -> [{courseId, courseName, studentsCount}]
-//   GET  /api/course/{id}/topics        -> [{topicId, topicName}]
-//   GET  /api/instructor/{id}/courses/{courseId}/students
-//        -> [{studentId, studentName, email, examId, examTitle, startTime, submitTime, score}]
-//        one row per (enrolled student, exam of the course); startTime and score are null if not taken or not corrected
-//   GET  /api/instructor/{id}/courses/{courseId}/exams
-//        -> [{examId, title, examDate, duration, attemptsCount}]
-//   POST /api/exam/generate  body {courseId, title, duration, tfCount, mcqCount} -> exam
-//   PUT  /api/exam/{examId}  body {title, duration} -> exam (rejects if attemptsCount > 0)
-//   DELETE /api/exam/{examId} (rejects if attemptsCount > 0)
-//   GET  /api/exam/{examId}/questions -> [{questionId, questionText, questionType, modelAnswer, choices:[{choiceId, choiceText}]}]
-//   GET  /api/exam/{examId}/students/{studentId}/answers -> same + {studentAnswer, grade}
-//   GET  /api/exam/{examId}/stats -> [{questionId, answeredCount, correctCount}]
-//   POST /api/exam/{examId}/students/{studentId}/correct -> {score}
-//   GET    /api/course/{id}/questions -> [{questionId, questionText, questionType, modelAnswer, choices:[{choiceId, choiceText}], usedInExam}]
-//   POST   /api/course/{id}/questions body {questionText, questionType, modelAnswer, choices} -> the saved question
-//   PUT    /api/question/{id}         same body -> the saved question (rejects if usedInExam)
-//   DELETE /api/question/{id}         (rejects if usedInExam)
-// On error the backend should answer with a non-2xx status and {message: "..."}.
+// Screens use the shapes of the mock data below. In real mode, the functions here
+// translate the ASP.NET Core responses (see the backend README) into those shapes.
 
-const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:5115";
 const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false";
 
 let onSessionExpiredHandler = null;
@@ -44,7 +24,10 @@ async function request(path, options = {}) {
   if (!res.ok) {
     let message = "Request failed (" + res.status + ")";
     try {
-      message = (await res.json()).message || message;
+      // ASP.NET Core returns ProblemDetails: {title, detail, errors}
+      const body = await res.json();
+      const validation = body.errors ? Object.values(body.errors).flat().join(" ") : "";
+      message = body.detail || validation || body.message || body.title || message;
     } catch {
       /* no json body */
     }
@@ -52,6 +35,40 @@ async function request(path, options = {}) {
   }
   const text = await res.text();
   return text ? JSON.parse(text) : null;
+}
+
+// ----- backend adapters -----
+// Every backend route starts with the logged-in instructor's ID (saved by App.jsx).
+function instructorPath(rest) {
+  const { instructorId } = JSON.parse(sessionStorage.getItem("instructor"));
+  return "/api/instructor/" + instructorId + rest;
+}
+
+const toTF = (v) => (v === "True" ? "T" : v === "False" ? "F" : v);
+// Screens use numeric choice IDs (TF: 1 = True, 2 = False)
+const toChoiceId = (value) => (value === "True" ? 1 : value === "False" ? 2 : Number(value));
+
+function toQuestion(q) {
+  return {
+    questionId: q.questionId,
+    questionText: q.questionText,
+    questionType: q.questionType,
+    modelAnswer: toTF(q.correctAnswer),
+    choices: q.choices.map((c) => ({ choiceId: toChoiceId(c.value), choiceText: c.text })),
+  };
+}
+
+// The backend expects no choices at all for True/False questions
+function toQuestionBody(q) {
+  return JSON.stringify({
+    questionText: q.questionText,
+    questionType: q.questionType,
+    correctAnswer: q.modelAnswer,
+    choices:
+      q.questionType === "MCQ"
+        ? q.choices.map((c) => ({ value: String(c.choiceId), text: c.choiceText }))
+        : null,
+  });
 }
 
 // ----- fake data (same shape as the real API) -----
@@ -365,7 +382,7 @@ export async function login(instructorId, name) {
   return request("/api/instructor/login", {
     method: "POST",
     skipAuthCheck: true,
-    body: JSON.stringify({ instructorId: Number(instructorId), name: name.trim() }),
+    body: JSON.stringify({ instructorId: Number(instructorId), instructorName: name.trim() }),
   });
 }
 
@@ -378,14 +395,15 @@ export async function getCourses(instructorId) {
     }));
     return delay(list);
   }
-  return request("/api/instructor/" + instructorId + "/courses");
+  const list = await request("/api/instructor/" + instructorId + "/courses");
+  return list.map((c) => ({ ...c, studentsCount: c.numberOfStudents }));
 }
 
 export async function getTopics(courseId) {
   if (USE_MOCK) {
     return delay((MOCK_TOPICS[courseId] || []).map((t, i) => ({ topicId: courseId * 100 + i, topicName: t })));
   }
-  return request("/api/course/" + courseId + "/topics");
+  return (await request(instructorPath("/courses/" + courseId + "/topics"))).topics;
 }
 
 export async function getCourseStudents(instructorId, courseId) {
@@ -410,7 +428,15 @@ export async function getCourseStudents(instructorId, courseId) {
     }
     return delay(rows);
   }
-  return request("/api/instructor/" + instructorId + "/courses/" + courseId + "/students");
+  // Without ?examId the backend returns only each student's latest attempt,
+  // so ask once per exam to get one row per (student, exam).
+  const url = "/api/instructor/" + instructorId + "/courses/" + courseId + "/students";
+  const exams = await getExams(instructorId, courseId);
+  if (exams.length === 0) return (await request(url)).students;
+  const pages = await Promise.all(exams.map((e) => request(url + "?examId=" + e.examId)));
+  return pages.flatMap((page, i) =>
+    page.students.map((s) => ({ ...s, examId: exams[i].examId, examTitle: exams[i].title }))
+  );
 }
 
 export async function getExams(instructorId, courseId) {
@@ -424,7 +450,8 @@ export async function getExams(instructorId, courseId) {
     }));
     return delay(list);
   }
-  return request("/api/instructor/" + instructorId + "/courses/" + courseId + "/exams");
+  const data = await request("/api/instructor/" + instructorId + "/courses/" + courseId + "/exams");
+  return data.exams.map((e) => ({ ...e, examDate: e.examDate.slice(0, 10) }));
 }
 
 export async function getExamQuestions(examId) {
@@ -436,7 +463,8 @@ export async function getExamQuestions(examId) {
     }
     return delay(resolveExamQuestions(exam));
   }
-  return request("/api/exam/" + examId + "/questions");
+  const data = await request(instructorPath("/exams/" + examId + "/questions"));
+  return data.questions.map(toQuestion);
 }
 
 export async function getExamStats(examId) {
@@ -466,7 +494,13 @@ export async function getExamStats(examId) {
     });
     return delay(stats);
   }
-  return request("/api/exam/" + examId + "/stats");
+  // Stats come with the exam questions; percentages are over graded attempts
+  const data = await request(instructorPath("/exams/" + examId + "/questions"));
+  return data.questions.map((q) => ({
+    questionId: q.questionId,
+    answeredCount: q.gradedAttemptsCount,
+    correctCount: q.correctAnswersCount,
+  }));
 }
 
 export async function getStudentAnswers(examId, studentId) {
@@ -478,7 +512,12 @@ export async function getStudentAnswers(examId, studentId) {
     }
     return delay(buildStudentAnswerRows(exam, studentId));
   }
-  return request("/api/exam/" + examId + "/students/" + studentId + "/answers");
+  const data = await request(instructorPath("/exams/" + examId + "/students/" + studentId + "/answers"));
+  return data.questions.map((q) => ({
+    ...toQuestion(q),
+    studentAnswer: toTF(q.studentAnswer),
+    grade: q.isCorrect ? 1 : 0,
+  }));
 }
 
 export async function correctStudentExam(examId, studentId) {
@@ -497,9 +536,8 @@ export async function correctStudentExam(examId, studentId) {
     attempt.score = score;
     return delay({ score });
   }
-  return request("/api/exam/" + examId + "/students/" + studentId + "/correct", {
-    method: "POST",
-  });
+  // TODO: the backend has no correction endpoint yet (student API). Call it here once it exists.
+  throw new Error("Exam correction is not available in the backend yet.");
 }
 
 function pickRandom(items, count) {
@@ -545,10 +583,9 @@ export async function generateExam(courseId, { title, duration, tfCount, mcqCoun
       attemptsCount: 0,
     });
   }
-  return request("/api/exam/generate", {
+  return request(instructorPath("/courses/" + courseId + "/exams"), {
     method: "POST",
     body: JSON.stringify({
-      courseId,
       title: (title || "").trim(),
       duration: Number(duration),
       tfCount: Number(tfCount),
@@ -586,7 +623,7 @@ export async function updateExam(examId, { title, duration }) {
       attemptsCount: 0,
     });
   }
-  return request("/api/exam/" + examId, {
+  return request(instructorPath("/exams/" + examId), {
     method: "PUT",
     body: JSON.stringify({ title: title.trim(), duration: Number(duration) }),
   });
@@ -606,7 +643,7 @@ export async function deleteExam(examId) {
     MOCK_EXAMS.splice(idx, 1);
     return delay(null);
   }
-  return request("/api/exam/" + examId, { method: "DELETE" });
+  return request(instructorPath("/exams/" + examId), { method: "DELETE" });
 }
 
 // ----- question bank -----
@@ -619,7 +656,8 @@ export async function getQuestions(courseId) {
       }))
     );
   }
-  return request("/api/course/" + courseId + "/questions");
+  const data = await request(instructorPath("/courses/" + courseId + "/questions"));
+  return data.questions.map((q) => ({ ...toQuestion(q), usedInExam: q.isUsedInExam }));
 }
 
 export async function saveQuestion(courseId, q) {
@@ -648,15 +686,10 @@ export async function saveQuestion(courseId, q) {
     list.push(created);
     return delay({ ...created, usedInExam: false });
   }
-  const body = JSON.stringify({
-    questionText: q.questionText,
-    questionType: q.questionType,
-    modelAnswer: q.modelAnswer,
-    choices: q.choices,
-  });
+  const body = toQuestionBody(q);
   return q.questionId
-    ? request("/api/question/" + q.questionId, { method: "PUT", body })
-    : request("/api/course/" + courseId + "/questions", { method: "POST", body });
+    ? request(instructorPath("/questions/" + q.questionId), { method: "PUT", body })
+    : request(instructorPath("/courses/" + courseId + "/questions"), { method: "POST", body });
 }
 
 export async function deleteQuestion(courseId, questionId) {
@@ -674,5 +707,5 @@ export async function deleteQuestion(courseId, questionId) {
     list.splice(i, 1);
     return delay(null);
   }
-  return request("/api/question/" + questionId, { method: "DELETE" });
+  return request(instructorPath("/questions/" + questionId), { method: "DELETE" });
 }

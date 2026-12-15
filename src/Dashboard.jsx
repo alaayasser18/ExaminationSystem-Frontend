@@ -123,12 +123,12 @@ export default function Dashboard({ instructor, onLogout }) {
     setCourseLoading(true);
     try {
       const id = instructor.instructorId;
-      const [st, tp, ex, bk] = await Promise.all([
-        getCourseStudents(id, course.courseId),
+      const [tp, ex, bk] = await Promise.all([
         getTopics(course.courseId),
         getExams(id, course.courseId),
         getQuestions(course.courseId),
       ]);
+      const st = await getCourseStudents(id, course.courseId, ex);
       setStudents(st);
       setTopics(tp);
       setExams(ex);
@@ -203,11 +203,11 @@ export default function Dashboard({ instructor, onLogout }) {
     run(async () => {
       const exam = await generateExam(selected.courseId, payload);
       const id = instructor.instructorId;
-      const [ex, bk, st] = await Promise.all([
+      const [ex, bk] = await Promise.all([
         getExams(id, selected.courseId),
         getQuestions(selected.courseId),
-        getCourseStudents(id, selected.courseId),
       ]);
+      const st = await getCourseStudents(id, selected.courseId, ex);
       setExams(ex);
       setBank(bk);
       setStudents(st);
@@ -220,10 +220,8 @@ export default function Dashboard({ instructor, onLogout }) {
     run(async () => {
       await updateExam(examId, payload);
       const id = instructor.instructorId;
-      const [ex, st] = await Promise.all([
-        getExams(id, selected.courseId),
-        getCourseStudents(id, selected.courseId),
-      ]);
+      const ex = await getExams(id, selected.courseId);
+      const st = await getCourseStudents(id, selected.courseId, ex);
       setExams(ex);
       setStudents(st);
       setMsg("Exam updated.");
@@ -233,11 +231,11 @@ export default function Dashboard({ instructor, onLogout }) {
     run(async () => {
       await deleteExam(examId);
       const id = instructor.instructorId;
-      const [ex, bk, st] = await Promise.all([
+      const [ex, bk] = await Promise.all([
         getExams(id, selected.courseId),
         getQuestions(selected.courseId),
-        getCourseStudents(id, selected.courseId),
       ]);
+      const st = await getCourseStudents(id, selected.courseId, ex);
       setExams(ex);
       setBank(bk);
       setStudents(st);

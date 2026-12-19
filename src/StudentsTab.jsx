@@ -11,8 +11,13 @@ const BUCKETS = [
 ];
 
 const fmt = (d) => (d ? new Date(d).toLocaleString() : "-");
-const statusOf = (r) => (!r.startTime ? "Not taken" : r.score === null ? "Pending correction" : "Completed");
-const resultOf = (r) => (r.score === null ? "-" : r.score >= PASS_MARK ? "Pass" : "Fail");
+const statusOf = (r) => {
+  if (!r.startTime) return "Not taken";
+  if (!r.submitTime) return "In progress";
+  if (r.score == null) return "Pending correction";
+  return "Completed";
+};
+const resultOf = (r) => (r.score == null ? "-" : r.score >= PASS_MARK ? "Pass" : "Fail");
 
 export default function StudentsTab({ courseName, students, busy, correctingKey, onCorrect, onViewAnswers }) {
   const [filter, setFilter] = useState("all");
@@ -55,8 +60,8 @@ export default function StudentsTab({ courseName, students, busy, correctingKey,
   const filtered = students.filter((r) => {
     if (filter === "taken" && !r.startTime) return false;
     if (filter === "not" && r.startTime) return false;
-    if (filter === "passed" && (r.score === null || r.score < PASS_MARK)) return false;
-    if (filter === "failed" && (r.score === null || r.score >= PASS_MARK)) return false;
+    if (filter === "passed" && (r.score == null || r.score < PASS_MARK)) return false;
+    if (filter === "failed" && (r.score == null || r.score >= PASS_MARK)) return false;
     if (query) {
       const nameMatch = (r.studentName || "").toLowerCase().includes(query);
       const emailMatch = (r.email || "").toLowerCase().includes(query);
@@ -68,9 +73,9 @@ export default function StudentsTab({ courseName, students, busy, correctingKey,
   const shown = [...filtered].sort((a, b) => {
     const dir = sortDir === "asc" ? 1 : -1;
     if (sortKey === "score") {
-      if (a.score === null && b.score === null) return 0;
-      if (a.score === null) return 1;
-      if (b.score === null) return -1;
+      if (a.score == null && b.score == null) return 0;
+      if (a.score == null) return 1;
+      if (b.score == null) return -1;
       return (a.score - b.score) * dir;
     }
     if (sortKey === "submitTime") {
@@ -239,13 +244,14 @@ export default function StudentsTab({ courseName, students, busy, correctingKey,
               {shown.map((r) => {
                 const status = statusOf(r);
                 const res = resultOf(r);
-                const pending = !!r.startTime && r.score === null;
+                const pending = !!r.submitTime && r.score == null;
+                const canViewAnswers = !!r.submitTime && r.score != null;
                 const rowKey = r.studentId + "-" + r.examId;
                 const isCorrecting = correctingKey === rowKey;
                 const statusClass =
                   status === "Completed"
                     ? "badge-info"
-                    : status === "Pending correction"
+                    : status === "Pending correction" || status === "In progress"
                     ? "badge-warning"
                     : "badge-neutral";
 
@@ -259,7 +265,7 @@ export default function StudentsTab({ courseName, students, busy, correctingKey,
                     </td>
                     <td className="muted-cell tabular">{fmt(r.submitTime)}</td>
                     <td className="num-col tabular strong-cell">
-                      {r.score === null ? "-" : `${r.score} / 100`}
+                      {r.score == null ? "-" : `${r.score} / 100`}
                     </td>
                     <td>
                       {res === "Pass" ? (
@@ -289,7 +295,7 @@ export default function StudentsTab({ courseName, students, busy, correctingKey,
                             {isCorrecting ? "Correcting..." : "Correct"}
                           </button>
                         )}
-                        {r.startTime && (
+                        {canViewAnswers && (
                           <button
                             type="button"
                             className="btn-secondary btn-sm"

@@ -61,3 +61,15 @@ All endpoints exchange JSON. Non-2xx responses should return `{ "message": "..."
 - `src/Questions.jsx` — Course question bank with counts, search, type filter, pagination, and add/edit/delete
 - `src/ExamPaper.jsx` — Exam paper with question difficulty stats (`Hard` under 40%) and student answer review
 - `src/styles.css` — Responsive plain CSS styles
+
+## Student Portal
+
+Use the toggle on the login screen.
+
+Demo without a backend: set `VITE_USE_MOCK=true` in `.env`, then sign in with ID `101`, name `Adham Barakat Eid`.
+
+With the real backend (`VITE_USE_MOCK=false`):
+
+1. Run the backend with its `http` profile (`http://localhost:5115`); its Swagger is at `/swagger/index.html`.
+2. Set `VITE_API_URL` in `.env` if your backend URL differs.
+3. Run `npm run dev` on port 5173 (the only origin the backend's CORS allows).

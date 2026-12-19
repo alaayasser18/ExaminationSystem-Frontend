@@ -2,42 +2,47 @@ import { useEffect, useState } from "react";
 import { setOnSessionExpired } from "./api.js";
 import Login from "./Login.jsx";
 import Dashboard from "./Dashboard.jsx";
+import StudentDashboard from "./StudentDashboard.jsx";
+
+function saved(key) {
+  try {
+    return JSON.parse(sessionStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+function clearSession() {
+  sessionStorage.removeItem("instructor");
+  sessionStorage.removeItem("student");
+}
 
 export default function App() {
-  // keep the logged-in instructor after page refresh
-  const [instructor, setInstructor] = useState(() => {
-    try {
-      return JSON.parse(sessionStorage.getItem("instructor"));
-    } catch {
-      return null;
-    }
-  });
+  // keep the logged-in user after page refresh
+  const [instructor, setInstructor] = useState(() => saved("instructor"));
+  const [student, setStudent] = useState(() => saved("student"));
   const [sessionMessage, setSessionMessage] = useState("");
 
+  const reset = (message = "") => {
+    clearSession();
+    setInstructor(null);
+    setStudent(null);
+    setSessionMessage(message);
+  };
+
   useEffect(() => {
-    setOnSessionExpired(() => {
-      sessionStorage.removeItem("instructor");
-      setInstructor(null);
-      setSessionMessage("Your session expired, please login again");
-    });
+    setOnSessionExpired(() => reset("Your session expired, please login again"));
     return () => setOnSessionExpired(null);
   }, []);
 
-  const handleLogin = (data) => {
-    sessionStorage.setItem("instructor", JSON.stringify(data));
+  const handleLogin = (role, data) => {
+    clearSession();
+    sessionStorage.setItem(role, JSON.stringify(data));
     setSessionMessage("");
-    setInstructor(data);
+    (role === "student" ? setStudent : setInstructor)(data);
   };
 
-  const handleLogout = () => {
-    sessionStorage.removeItem("instructor");
-    setSessionMessage("");
-    setInstructor(null);
-  };
-
-  return instructor ? (
-    <Dashboard instructor={instructor} onLogout={handleLogout} />
-  ) : (
-    <Login onLogin={handleLogin} sessionMessage={sessionMessage} />
-  );
+  if (instructor) return <Dashboard instructor={instructor} onLogout={() => reset()} />;
+  if (student) return <StudentDashboard student={student} onLogout={() => reset()} />;
+  return <Login onLogin={handleLogin} sessionMessage={sessionMessage} />;
 }

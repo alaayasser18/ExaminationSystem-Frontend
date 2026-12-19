@@ -1,9 +1,10 @@
+import { mockStudent } from "./studentMock.js";
 // ===== API layer: the ONLY file that talks to the backend =====
 // Screens use the shapes of the mock data below. In real mode, the functions here
 // translate the ASP.NET Core responses (see the backend README) into those shapes.
 
-const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:5115";
-const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false";
+const BASE_URL = (import.meta.env.VITE_API_URL || "http://localhost:5115").replace(/\/+$/, "");
+const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
 let onSessionExpiredHandler = null;
 
@@ -12,11 +13,21 @@ export function setOnSessionExpired(handler) {
 }
 
 async function request(path, options = {}) {
-  const { skipAuthCheck, ...fetchOptions } = options;
-  const res = await fetch(BASE_URL + path, {
-    headers: { "Content-Type": "application/json" },
-    ...fetchOptions,
-  });
+  if (USE_MOCK && path.startsWith("/api/student/")) return mockStudent(path, options);
+  const { skipAuthCheck, headers, ...fetchOptions } = options;
+  let res;
+  try {
+    res = await fetch(BASE_URL + path, {
+      ...fetchOptions,
+      headers: {
+        "Content-Type": "application/json",
+        ...headers,
+      },
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    throw new Error(`Unable to reach the server at ${BASE_URL}. Please ensure the backend API is running.`);
+  }
   if (res.status === 401 && !skipAuthCheck) {
     onSessionExpiredHandler?.();
     throw new Error("Your session expired, please login again");
@@ -40,8 +51,12 @@ async function request(path, options = {}) {
 // ----- backend adapters -----
 // Every backend route starts with the logged-in instructor's ID (saved by App.jsx).
 function instructorPath(rest) {
-  const { instructorId } = JSON.parse(sessionStorage.getItem("instructor"));
-  return "/api/instructor/" + instructorId + rest;
+  const stored = sessionStorage.getItem("instructor");
+  const instructor = stored ? JSON.parse(stored) : null;
+  if (!instructor?.instructorId) {
+    throw new Error("Your session expired, please login again");
+  }
+  return "/api/instructor/" + instructor.instructorId + rest;
 }
 
 const toTF = (v) => (v === "True" ? "T" : v === "False" ? "F" : v);
@@ -406,7 +421,7 @@ export async function getTopics(courseId) {
   return (await request(instructorPath("/courses/" + courseId + "/topics"))).topics;
 }
 
-export async function getCourseStudents(instructorId, courseId) {
+export async function getCourseStudents(instructorId, courseId, preloadedExams) {
   if (USE_MOCK) {
     const students = MOCK_STUDENTS_BY_COURSE[courseId] || [];
     const exams = MOCK_EXAMS.filter((e) => e.courseId === courseId);
@@ -431,7 +446,7 @@ export async function getCourseStudents(instructorId, courseId) {
   // Without ?examId the backend returns only each student's latest attempt,
   // so ask once per exam to get one row per (student, exam).
   const url = "/api/instructor/" + instructorId + "/courses/" + courseId + "/students";
-  const exams = await getExams(instructorId, courseId);
+  const exams = preloadedExams ?? (await getExams(instructorId, courseId));
   if (exams.length === 0) return (await request(url)).students;
   const pages = await Promise.all(exams.map((e) => request(url + "?examId=" + e.examId)));
   return pages.flatMap((page, i) =>
@@ -536,8 +551,7 @@ export async function correctStudentExam(examId, studentId) {
     attempt.score = score;
     return delay({ score });
   }
-  // TODO: the backend has no correction endpoint yet (student API). Call it here once it exists.
-  throw new Error("Exam correction is not available in the backend yet.");
+  return request(studentPath(studentId, `/exams/${examId}/correct`), { method: "POST" });
 }
 
 function pickRandom(items, count) {
@@ -709,3 +723,44 @@ export async function deleteQuestion(courseId, questionId) {
   }
   return request(instructorPath("/questions/" + questionId), { method: "DELETE" });
 }
+
+// ----- student portal (mock data lives in studentMock.js) -----
+const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
+const studentPath = (id, rest) => "/api/student/" + id + rest;
+
+export const studentLogin = (studentId, name) =>
+  request("/api/student/login", {
+    ...post({ studentId: Number(studentId), studentName: name.trim() }),
+    skipAuthCheck: true,
+  });
+
+export const getStudentProfile = (id) => request(studentPath(id, "/profile"));
+
+export async function getStudentCourses(id) {
+  const data = await request(studentPath(id, "/courses"));
+  const courses = Array.isArray(data) ? data : data.courses;
+  return Promise.all(
+    courses.map(async (c) => {
+      const [exams, topics] = await Promise.all([
+        request(studentPath(id, "/courses/" + c.courseId + "/exams")),
+        request(studentPath(id, "/courses/" + c.courseId + "/topics")),
+      ]);
+      return { ...c, exams: exams.exams, topics: topics.topics };
+    })
+  );
+}
+
+export const startExam = (id, examId) =>
+  request(studentPath(id, `/exams/${examId}/start`), { method: "POST" });
+
+// answer = null clears it
+export const saveAnswer = (id, examId, questionId, answer) =>
+  request(studentPath(id, `/exams/${examId}/answers/${questionId}`), {
+    method: "PUT",
+    body: JSON.stringify({ studentAnswer: answer }),
+  });
+
+export const submitExam = (id, examId, answers) =>
+  request(studentPath(id, `/exams/${examId}/submit`), post({ answers }));
+
+export const getExamResult = (id, examId) => request(studentPath(id, `/exams/${examId}/result`));

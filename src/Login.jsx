@@ -1,23 +1,46 @@
 import { useState } from "react";
-import { login } from "./api.js";
+import { login, studentLogin } from "./api.js";
 import Icon from "./Icon.jsx";
 
+const ROLES = {
+  instructor: {
+    label: "Instructor",
+    signIn: login,
+    subtitle: "Manage course question banks, randomized exams, and student performance in one workspace.",
+  },
+  student: {
+    label: "Student",
+    signIn: studentLogin,
+    subtitle: "See your courses, exam grades, and corrected answers in one place.",
+  },
+};
+
 export default function Login({ onLogin, sessionMessage }) {
+  const [role, setRole] = useState("instructor");
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
+  const { label, signIn, subtitle } = ROLES[role];
+
+  const switchRole = (next) => {
+    setRole(next);
+    setId("");
+    setName("");
+    setError("");
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     setError("");
     if (!id || !name.trim()) {
-      setError("Please enter the instructor ID and name.");
+      setError(`Please enter the ${role} ID and name.`);
       return;
     }
     setLoading(true);
     try {
-      onLogin(await login(id, name));
+      onLogin(role, await signIn(id, name));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -51,18 +74,32 @@ export default function Login({ onLogin, sessionMessage }) {
             <span className="brand-badge">Information Technology Institute</span>
           </div>
           <h1 className="brand-title">ITI Examination System</h1>
-          <p className="brand-subtitle">
-            Manage course question banks, randomized exams, and student performance in one workspace.
-          </p>
+          <p className="brand-subtitle">{subtitle}</p>
         </div>
       </aside>
 
       <main className="login-main">
         <form className="card login-card" onSubmit={submit} autoComplete="off">
           <div className="login-card-header">
-            <h2 className="login-title">Instructor Login</h2>
-            <p className="muted">Sign in with your instructor ID and full name.</p>
+            <h2 className="login-title">{label} Login</h2>
+            <p className="muted">Sign in with your {role} ID and full name.</p>
           </div>
+
+          <fieldset className="role-toggle" disabled={loading}>
+            <legend className="sr-only">Sign in as</legend>
+            {Object.entries(ROLES).map(([key, r]) => (
+              <label key={key} className={role === key ? "active" : ""}>
+                <input
+                  type="radio"
+                  name="role"
+                  className="sr-only"
+                  checked={role === key}
+                  onChange={() => switchRole(key)}
+                />
+                {r.label}
+              </label>
+            ))}
+          </fieldset>
 
           {bannerError && (
             <div className="alert alert-error" role="alert">
@@ -72,13 +109,13 @@ export default function Login({ onLogin, sessionMessage }) {
           )}
 
           <div className="field">
-            <label htmlFor="login-id">Instructor ID</label>
+            <label htmlFor="login-id">{label} ID</label>
             <input
               id="login-id"
               className="input"
               type="number"
               min="1"
-              placeholder="Enter your instructor ID"
+              placeholder={`Enter your ${role} ID`}
               value={id}
               onChange={(e) => setId(e.target.value)}
               disabled={loading}
@@ -87,7 +124,7 @@ export default function Login({ onLogin, sessionMessage }) {
           </div>
 
           <div className="field">
-            <label htmlFor="login-name">Instructor Name</label>
+            <label htmlFor="login-name">{label} Name</label>
             <input
               id="login-name"
               className="input"

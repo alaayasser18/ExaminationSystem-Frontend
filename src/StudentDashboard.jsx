@@ -12,6 +12,8 @@ const TONES = {
 
 export default function StudentDashboard({ student, onLogout }) {
   const id = student.studentId;
+  const key = "activeExam:" + id; // remembers which exam is open, so a refresh can reopen it
+  const [resuming, setResuming] = useState(() => !!sessionStorage.getItem(key));
   const [data, setData] = useState(null);
   const [view, setView] = useState(null); // { session } or { result }
   const [busy, setBusy] = useState(false);
@@ -40,11 +42,27 @@ export default function StudentDashboard({ student, onLogout }) {
 
   useEffect(() => {
     load();
+    const examId = sessionStorage.getItem(key);
+    if (!examId) return;
+    // after a refresh: reopen the same exam; the backend returns the saved answers and the remaining time
+    run(async () => {
+      try {
+        setView({ session: await startExam(id, Number(examId)) });
+      } catch {
+        sessionStorage.removeItem(key); // already submitted or expired: just show the dashboard
+      }
+    }).finally(() => setResuming(false));
   }, [load]);
 
-  const open = (examId) => run(async () => setView({ session: await startExam(id, examId) }));
+  const open = (examId) =>
+    run(async () => {
+      const session = await startExam(id, examId);
+      sessionStorage.setItem(key, examId);
+      setView({ session });
+    });
   const showResult = (examId) => run(async () => setView({ result: await getExamResult(id, examId) }));
   const back = () => {
+    sessionStorage.removeItem(key);
     setView(null);
     load();
   };
@@ -61,7 +79,10 @@ export default function StudentDashboard({ student, onLogout }) {
             {profile && ` · ${profile.departmentName} · ${profile.branchName}`}
           </span>
         </div>
-        <button type="button" className="btn-secondary btn-sm" onClick={onLogout}>
+        <button type="button" className="btn-secondary btn-sm" onClick={() => {
+            sessionStorage.removeItem(key);
+            onLogout();
+          }}>
           <Icon name="logout" size={15} />
           <span>Logout</span>
         </button>
@@ -81,10 +102,15 @@ export default function StudentDashboard({ student, onLogout }) {
           <TakeExam
             session={view.session}
             onBack={back}
-            onSubmitted={() => showResult(view.session.examId)}
+            onSubmitted={() => {
+              sessionStorage.removeItem(key);
+              showResult(view.session.examId);
+            }}
           />
         ) : view?.result ? (
           <ExamResult result={view.result} onBack={back} />
+        ) : resuming ? (
+          <p className="muted">Reopening your exam...</p>
         ) : !data ? (
           busy && <p className="muted">Loading...</p>
         ) : (
